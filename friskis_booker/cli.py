@@ -20,6 +20,7 @@ from friskis_booker.booker import (
     parse_dt,
     run_booking,
     get_booking_windows,
+    get_upcoming_open_times,
 )
 
 load_dotenv()
@@ -330,9 +331,12 @@ def remove(sync, user):
 
 
 @cli.command("booking-windows")
-def booking_windows():
+@click.option("--sync/--no-sync", default=True,
+              help="Skicka kommande öppningstider till workern (KV)")
+def booking_windows(sync):
     """Visa när bokning öppnar för alla användares schemalagda pass."""
     all_windows = []
+    open_times = set()
 
     for user in USERS:
         try:
@@ -352,6 +356,15 @@ def booking_windows():
         for w in windows:
             w["user"] = user
         all_windows.extend(windows)
+        open_times |= get_upcoming_open_times(client, schedule)
+
+    if sync:
+        iso_times = sorted(t.strftime("%Y-%m-%dT%H:%M:%SZ") for t in open_times)
+        result = worker_put("/windows", {"windows": iso_times})
+        if result and result.get("ok"):
+            click.echo(f"Synkade {len(iso_times)} kommande öppningstider till KV")
+        else:
+            click.echo("Varning: kunde inte synka öppningstider till KV.")
 
     if not all_windows:
         click.echo("Inga matchande pass hittades.")

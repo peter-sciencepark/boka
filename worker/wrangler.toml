@@ -2,6 +2,10 @@ name = "friskis-schedule"
 main = "src/index.js"
 compatibility_date = "2024-12-01"
 
+# Varje minut: kolla om något pass precis blivit bokningsbart (se scheduled() i src/index.js)
+[triggers]
+crons = ["* * * * *"]
+
 [[kv_namespaces]]
 binding = "RATE_LIMIT"
 id = "70d38205000f435194f7900e68bf5ea4"

@@ -37,7 +37,88 @@ async function clearFailures(ip, kv) {
   await kv.delete(`fail:${ip}`);
 }
 
+// --- Schemalagd triggning av bokningen ---
+// GitHub Actions egna cron-körningar kommer ofta timmar sent. Workern kör därför
+// varje minut, läser när nästa pass öppnar för bokning (KV-nyckeln "windows",
+// skrivs av `friskis booking-windows`) och startar book.yml via workflow_dispatch
+// precis när fönstret öppnar, plus ett omförsök några minuter senare.
+const GITHUB_REPO = "peter-sciencepark/boka";
+const GITHUB_WORKFLOW = "book.yml";
+const GITHUB_REF = "main";
+const TRIGGER_OFFSETS_MIN = [0, 4]; // vid öppning + omförsök
+const MAX_LATE_MIN = 20; // trigga inte om cron-körningen är mer än så här sen
+const MINUTE = 60 * 1000;
+
+async function dispatchWorkflow(env) {
+  const resp = await fetch(
+    `https://api.github.com/repos/${GITHUB_REPO}/actions/workflows/${GITHUB_WORKFLOW}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_PAT}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "friskis-schedule-worker",
+      },
+      body: JSON.stringify({ ref: GITHUB_REF }),
+    },
+  );
+  if (resp.status !== 204) {
+    throw new Error(`GitHub svarade ${resp.status}: ${await resp.text()}`);
+  }
+}
+
+// Returnerar de triggers (fönster + offset) som ska köras vid tidpunkten `now`.
+function dueTriggers(windows, now) {
+  const due = [];
+  for (const iso of new Set(windows)) {
+    const opens = Date.parse(iso);
+    if (Number.isNaN(opens)) continue;
+    TRIGGER_OFFSETS_MIN.forEach((offset, i) => {
+      const at = opens + offset * MINUTE;
+      if (now >= at && now < at + MAX_LATE_MIN * MINUTE) {
+        due.push(`triggered:${iso}:${i}`);
+      }
+    });
+  }
+  return due;
+}
+
+async function runScheduled(scheduledTime, env) {
+  const raw = await env.DATA.get("windows");
+  if (!raw) return;
+  const { windows = [] } = JSON.parse(raw);
+
+  const pending = [];
+  for (const key of dueTriggers(windows, scheduledTime)) {
+    if (!(await env.DATA.get(key))) pending.push(key);
+  }
+  if (pending.length === 0) return;
+
+  if (!env.GITHUB_PAT) {
+    console.error("GITHUB_PAT saknas — kan inte starta bokningen");
+    return;
+  }
+
+  // En körning bokar alla öppna pass, så flera samtidiga fönster ger bara en dispatch
+  try {
+    await dispatchWorkflow(env);
+  } catch (e) {
+    // Markeras inte som klar — nästa minut försöker workern igen
+    console.error(`Kunde inte starta ${GITHUB_WORKFLOW}: ${e.message}`);
+    return;
+  }
+  console.log(`Startade ${GITHUB_WORKFLOW} för ${pending.join(", ")}`);
+  await Promise.all(
+    pending.map((key) => env.DATA.put(key, "1", { expirationTtl: 2 * 24 * 3600 })),
+  );
+}
+
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runScheduled(event.scheduledTime, env));
+  },
+
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
 
@@ -77,6 +158,28 @@ export default {
         return json({ error: "Ogiltigt format" }, 400, origin);
       }
       await env.DATA.put("activities", JSON.stringify(body.activities));
+      return json({ ok: true }, 200, origin);
+    }
+
+    // GET /windows — kommande öppningstider (ISO, UTC)
+    if (path === "/windows" && request.method === "GET") {
+      const raw = await env.DATA.get("windows");
+      return json(raw ? JSON.parse(raw) : { windows: [] }, 200, origin);
+    }
+
+    // PUT /windows
+    if (path === "/windows" && request.method === "PUT") {
+      const body = await request.json();
+      if (
+        !Array.isArray(body.windows) ||
+        !body.windows.every((w) => typeof w === "string" && !Number.isNaN(Date.parse(w)))
+      ) {
+        return json({ error: "Ogiltigt format" }, 400, origin);
+      }
+      await env.DATA.put(
+        "windows",
+        JSON.stringify({ windows: body.windows, updated: new Date().toISOString() }),
+      );
       return json({ ok: true }, 200, origin);
     }
 

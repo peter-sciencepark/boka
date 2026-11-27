@@ -72,8 +72,14 @@ Passtyper: HYROX HIT, HYROX Cirkel, Skivstång, SkivstångIntervall, Cirkelfys, 
 AUTOMATISK BOKNING (GitHub Actions)
 -------------------------------------
 Kör automatiskt för varje användare (Peter och Alexandra):
-- 07:50 varje morgon
-- Var 30:e minut 16:00–20:00 varje dag
+- Exakt när ett schemalagt pass blir bokningsbart, plus ett omförsök 4 min
+  senare. Cloudflare-workern kollar varje minut och startar workflowen.
+- Reserv: GitHubs egen cron varje timme 07–22 (vintertid). Den kommer ofta
+  sent, men håller listan med öppningstider uppdaterad.
+
+Varje körning skickar kommande öppningstider (14 dagar framåt) till workern
+("friskis booking-windows"). Se dem med:
+  curl -H "X-Pin: <PIN>" https://friskis-schedule.peter-schon1974.workers.dev/windows
 
 Manuell trigger: "gh workflow run book.yml" eller via GitHub-webben.
 
@@ -103,4 +109,7 @@ Webbredaktören använder en Cloudflare Worker som proxy.
 Deploy: cd worker && npx wrangler deploy
 Secrets (sätts via "npx wrangler secret put"):
   - PIN: PIN-kod för webben
-  - GITHUB_PAT: GitHub Personal Access Token (repo-scope)
+  - GITHUB_PAT: GitHub-token som får starta workflows i boka-repot
+    (fine-grained: repo boka, behörighet "Actions: Read and write")
+Workern har en cron-trigger varje minut (wrangler.toml) som startar bokningen.
+Loggar: cd worker && npx wrangler tail

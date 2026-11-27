@@ -241,3 +241,47 @@ def get_booking_windows(
             })
 
     return windows
+
+
+def get_upcoming_open_times(
+    client: BRPClient,
+    schedule: list[dict],
+    days: int = 14,
+) -> set[datetime]:
+    """Tider då ännu obokade schemalagda pass blir bokningsbara.
+
+    Tittar `days` dagar framåt (inte bara nästa vecka), så att även fönster
+    som öppnar efter nästa veckobyte är kända i förväg. Används av
+    Cloudflare-workern för att trigga bokningen exakt när ett pass öppnar.
+    """
+    now = datetime.now(TZ)
+    start = now.strftime("%Y-%m-%d")
+    end = (now + timedelta(days=days)).strftime("%Y-%m-%d")
+
+    booked_ids = set()
+    for b in client.get_bookings():
+        ga = b.get("groupActivity")
+        if ga:
+            booked_ids.add(ga.get("id") if isinstance(ga, dict) else ga)
+
+    times = set()
+    for loc in LOCATIONS:
+        bid = client.get_business_unit_id(loc)
+        if bid is None:
+            continue
+        for a in client.get_group_activities(bid, start, end):
+            if a.get("id") in booked_ids or a.get("cancelled", False):
+                continue
+            if not any(matches_entry(a, entry, loc) for entry in schedule):
+                continue
+            earliest_str = a.get("bookableEarliest", "")
+            if not earliest_str:
+                continue
+            earliest = parse_dt(earliest_str)
+            if earliest.tzinfo is None:
+                earliest = earliest.replace(tzinfo=TZ)
+            # Ta med fönster som nyss öppnat så workern hinner göra omförsök
+            if earliest > now - timedelta(minutes=30):
+                times.add(earliest.astimezone(UTC))
+
+    return times
