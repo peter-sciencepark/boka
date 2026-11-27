@@ -255,8 +255,14 @@ def get_upcoming_open_times(
     Cloudflare-workern för att trigga bokningen exakt när ett pass öppnar.
     """
     now = datetime.now(TZ)
-    start = now.strftime("%Y-%m-%d")
-    end = (now + timedelta(days=days)).strftime("%Y-%m-%d")
+    # API:et svarar 403 på för långa perioder (14 dagar), så hämta en vecka i taget
+    chunks = [
+        (
+            (now + timedelta(days=offset)).strftime("%Y-%m-%d"),
+            (now + timedelta(days=min(offset + 6, days - 1))).strftime("%Y-%m-%d"),
+        )
+        for offset in range(0, days, 7)
+    ]
 
     booked_ids = set()
     for b in client.get_bookings():
@@ -269,7 +275,10 @@ def get_upcoming_open_times(
         bid = client.get_business_unit_id(loc)
         if bid is None:
             continue
-        for a in client.get_group_activities(bid, start, end):
+        activities = [
+            a for start, end in chunks for a in client.get_group_activities(bid, start, end)
+        ]
+        for a in activities:
             if a.get("id") in booked_ids or a.get("cancelled", False):
                 continue
             if not any(matches_entry(a, entry, loc) for entry in schedule):
