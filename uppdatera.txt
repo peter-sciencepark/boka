@@ -75,10 +75,14 @@ Kör automatiskt för varje användare (Peter och Alexandra):
 - Exakt när ett schemalagt pass blir bokningsbart, plus ett omförsök 4 min
   senare. Cloudflare-workern kollar varje minut och startar workflowen.
 - Reserv: GitHubs egen cron varje timme 07–22 (vintertid). Den kommer ofta
-  sent, men håller listan med öppningstider uppdaterad.
+  sent. Worker, omförsök och reserv-cron köas per användare.
 
-Varje körning skickar kommande öppningstider (14 dagar framåt) till workern
-("friskis booking-windows"). Se dem med:
+Friskis Sync Data uppdaterar öppningstider, aktiviteter och bokningslistor
+efter avslutad bokningskörning och var fjärde timme. Bokningen kan starta
+direkt när dess runner är redo. Bokaren läser aktuellt schema från workern
+och aktuella pass och bokningar från BRP.
+
+Öppningstiderna i workern omfattar 14 dagar framåt. Se dem med:
   curl -H "X-Pin: <PIN>" https://friskis-schedule.peter-schon1974.workers.dev/windows
 
 Manuell trigger: "gh workflow run book.yml" eller via GitHub-webben.

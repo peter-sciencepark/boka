@@ -95,6 +95,16 @@ def is_bookable(activity: dict) -> tuple[bool, str]:
     return True, "ok"
 
 
+def get_booked_ids(client: BRPClient) -> set[str]:
+    ids = set()
+    for booking in client.get_bookings():
+        activity = booking.get("groupActivity")
+        activity_id = activity.get("id") if isinstance(activity, dict) else activity
+        if activity_id is not None:
+            ids.add(str(activity_id))
+    return ids
+
+
 def run_booking(
     client: BRPClient,
     schedule: list[dict],
@@ -122,16 +132,8 @@ def run_booking(
                     activities.append((a, loc))
     log.info("Hämtade %d pass för nästa vecka (%s — %s)", len(activities), start, end)
 
-    existing_bookings = client.get_bookings()
-    booked_ids = set()
-    for b in existing_bookings:
-        ga = b.get("groupActivity")
-        if ga:
-            if isinstance(ga, dict):
-                booked_ids.add(ga.get("id"))
-            else:
-                booked_ids.add(ga)
-
+    booked_ids = get_booked_ids(client)
+    seen_ids = set()
     results = []
 
     for entry in schedule:
@@ -140,10 +142,14 @@ def run_booking(
                 continue
 
             act_id = activity["id"]
+            booking_key = str(act_id)
+            if booking_key in seen_ids:
+                continue
+            seen_ids.add(booking_key)
             act_name = activity.get("name", "?")
             act_start = activity.get("duration", {}).get("start", "?")
 
-            if act_id in booked_ids:
+            if booking_key in booked_ids:
                 log.info("Redan bokad: %s %s", act_name, act_start)
                 results.append({"activity": act_name, "time": act_start, "status": "redan bokad"})
                 continue
@@ -159,6 +165,16 @@ def run_booking(
                 results.append({"activity": act_name, "time": act_start, "status": "dry run"})
                 continue
 
+            earliest_str = activity.get("bookableEarliest")
+            lag_ms = None
+            if earliest_str:
+                earliest = parse_dt(earliest_str)
+                if earliest.tzinfo is None:
+                    earliest = earliest.replace(tzinfo=TZ)
+                lag_ms = round(
+                    (datetime.now(UTC) - earliest.astimezone(UTC)).total_seconds() * 1000
+                )
+            log.info("BRP booking POST activity_id=%s lag_from_open_ms=%s", act_id, lag_ms)
             try:
                 resp = client.book_activity(act_id)
                 if "waitingListBooking" in resp or resp.get("type") == "waitingListBooking":
@@ -203,16 +219,7 @@ def get_booking_windows(
                 if next_monday.date() <= dt.date() <= next_sunday.date():
                     activities.append((a, loc))
 
-    existing_bookings = client.get_bookings()
-    booked_ids = set()
-    for b in existing_bookings:
-        ga = b.get("groupActivity")
-        if ga:
-            if isinstance(ga, dict):
-                booked_ids.add(ga.get("id"))
-            else:
-                booked_ids.add(ga)
-
+    booked_ids = get_booked_ids(client)
     windows = []
     for entry in schedule:
         for activity, loc in activities:
@@ -237,7 +244,7 @@ def get_booking_windows(
                 "start": act_start,
                 "bookableEarliest": earliest,
                 "location": loc,
-                "booked": act_id in booked_ids,
+                "booked": str(act_id) in booked_ids,
             })
 
     return windows
@@ -264,11 +271,7 @@ def get_upcoming_open_times(
         for offset in range(0, days, 7)
     ]
 
-    booked_ids = set()
-    for b in client.get_bookings():
-        ga = b.get("groupActivity")
-        if ga:
-            booked_ids.add(ga.get("id") if isinstance(ga, dict) else ga)
+    booked_ids = get_booked_ids(client)
 
     times = set()
     for loc in LOCATIONS:
@@ -279,7 +282,7 @@ def get_upcoming_open_times(
             a for start, end in chunks for a in client.get_group_activities(bid, start, end)
         ]
         for a in activities:
-            if a.get("id") in booked_ids or a.get("cancelled", False):
+            if str(a.get("id")) in booked_ids or a.get("cancelled", False):
                 continue
             if not any(matches_entry(a, entry, loc) for entry in schedule):
                 continue

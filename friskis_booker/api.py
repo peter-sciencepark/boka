@@ -11,8 +11,10 @@ class BRPClient:
         self.session = requests.Session()
         self.session.headers["Content-Type"] = "application/json"
         self.auth = None
+        self._business_units: list[dict] | None = None
 
     def login(self, username: str, password: str) -> dict:
+        self._business_units = None
         resp = self.session.post(
             f"{BASE_URL}/auth/login",
             json={"username": username, "password": password},
@@ -31,7 +33,9 @@ class BRPClient:
         return resp.json()
 
     def get_business_unit_id(self, name: str) -> int | None:
-        for unit in self.get_business_units():
+        if self._business_units is None:
+            self._business_units = self.get_business_units()
+        for unit in self._business_units:
             if name.lower() in unit.get("name", "").lower():
                 return unit["id"]
         return None

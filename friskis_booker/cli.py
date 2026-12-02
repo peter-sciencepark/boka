@@ -79,18 +79,20 @@ def worker_put(path, data, params=None):
         return None
 
 
-def load_schedule_for_user(user, schedule_path=None):
+def load_schedule_for_user(user, schedule_path=None, *, required=False):
     """Load schedule: try worker API first, fall back to local file."""
     if schedule_path:
         return load_schedule(schedule_path)
     data = worker_get("/schedule", params={"user": user})
-    if data and "schedule" in data:
+    if isinstance(data, dict) and isinstance(data.get("schedule"), list):
         log.info("Schema hämtat från KV (%d poster)", len(data["schedule"]))
         return data["schedule"]
     local_path = CONFIG_DIR / f"{user}.json"
     if local_path.exists():
         log.info("Fallback: läser schema från lokal fil")
         return load_schedule(str(local_path))
+    if required:
+        raise click.ClickException(f"Kunde inte hämta schemat för {user} från workern.")
     return []
 
 
@@ -116,7 +118,9 @@ def cli():
 def book(schedule_path, dry_run, user):
     """Boka schemalagda pass."""
     username, password = get_credentials(user)
-    schedule = load_schedule_for_user(user, schedule_path)
+    schedule = load_schedule_for_user(
+        user, schedule_path, required=bool(WORKER_PIN) or os.getenv("GITHUB_ACTIONS") == "true"
+    )
 
     if not schedule:
         click.echo(f"Inget schema för {user}.")
@@ -124,7 +128,7 @@ def book(schedule_path, dry_run, user):
 
     client = BRPClient()
     client.login(username, password)
-    click.echo(f"Inloggad som {username} (användare: {user})")
+    click.echo(f"Inloggad (användare: {user})")
 
     results = run_booking(client, schedule, dry_run=dry_run)
 
@@ -132,6 +136,9 @@ def book(schedule_path, dry_run, user):
         click.echo("Inga matchande pass hittades.")
     for r in results:
         click.echo(f"  {r['activity']} {r['time']} — {r['status']}")
+    errors = sum(r["status"].startswith("fel: ") for r in results)
+    if errors:
+        raise click.ClickException(f"{errors} bokningsförsök misslyckades för {user}.")
 
 
 @cli.command("list")
@@ -337,6 +344,7 @@ def booking_windows(sync):
     """Visa när bokning öppnar för alla användares schemalagda pass."""
     all_windows = []
     open_times = set()
+    configured_users = 0
 
     for user in USERS:
         try:
@@ -344,8 +352,9 @@ def booking_windows(sync):
         except SystemExit:
             log.info("Hoppar över %s (inga credentials)", user)
             continue
+        configured_users += 1
 
-        schedule = load_schedule_for_user(user)
+        schedule = load_schedule_for_user(user, required=sync)
         if not schedule:
             log.info("Inget schema för %s", user)
             continue
@@ -359,12 +368,14 @@ def booking_windows(sync):
         open_times |= get_upcoming_open_times(client, schedule)
 
     if sync:
+        if not configured_users:
+            raise click.ClickException("Kunde inte synka öppningstider utan BRP-inloggning.")
         iso_times = sorted(t.strftime("%Y-%m-%dT%H:%M:%SZ") for t in open_times)
         result = worker_put("/windows", {"windows": iso_times})
         if result and result.get("ok"):
             click.echo(f"Synkade {len(iso_times)} kommande öppningstider till KV")
         else:
-            click.echo("Varning: kunde inte synka öppningstider till KV.")
+            raise click.ClickException("Kunde inte synka öppningstider till KV.")
 
     if not all_windows:
         click.echo("Inga matchande pass hittades.")
@@ -440,7 +451,7 @@ def dump_activities(sync):
         if result and result.get("ok"):
             click.echo("Synkat till KV!")
         else:
-            click.echo("Varning: kunde inte synka till KV.")
+            raise click.ClickException("Kunde inte synka aktiviteter till KV.")
 
 
 @cli.command("dump-bookings")
@@ -491,4 +502,4 @@ def dump_bookings(user, sync):
         if result and result.get("ok"):
             click.echo("Synkat till KV!")
         else:
-            click.echo("Varning: kunde inte synka till KV.")
+            raise click.ClickException(f"Kunde inte synka bokningar för {user} till KV.")
